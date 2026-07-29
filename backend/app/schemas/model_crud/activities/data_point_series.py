@@ -76,3 +76,7 @@ class TimeSeriesQueryParams(BaseModel):
         None,
         description="Pagination cursor (use next_cursor for forward, previous_cursor for backward)",
     )
+    resolution: Literal["raw", "1min", "5min", "15min", "1hour"] = Field(
+        "raw",
+        description="Time bucket for downsampling. 'raw' returns every sample.",
+    )
