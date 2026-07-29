@@ -37,6 +37,60 @@ from app.utils.exceptions import handle_exceptions
 from app.utils.pagination import encode_cursor
 
 
+def _bucket_timestamp(ts: datetime, resolution: str) -> datetime:
+    """Floor a datetime to the start of its resolution bucket."""
+    if resolution == "raw":
+        return ts
+    ms = int(ts.timestamp() * 1000)
+    intervals = {
+        "1hour": 3_600_000,
+        "15min": 900_000,
+        "5min": 300_000,
+        "1min": 60_000,
+    }
+    interval = intervals.get(resolution, 1)
+    bucketed_ms = (ms // interval) * interval
+    return datetime.fromtimestamp(bucketed_ms / 1000, tz=ts.tzinfo)
+
+
+def _downsample_samples(
+    samples: list[tuple[Any, Any]],
+    resolution: str,
+) -> list[tuple[Any, Any]]:
+    """Average samples that fall into the same resolution bucket.
+
+    Returns a list of (sample_proxy, data_source) tuples where the proxy
+    has the bucket timestamp and averaged value.
+    """
+    if resolution == "raw" or not samples:
+        return samples
+
+    buckets: defaultdict[datetime, list[tuple[float, Any]]] = defaultdict(list)
+    for sample, data_source in samples:
+        bucket = _bucket_timestamp(sample.recorded_at, resolution)
+        buckets[bucket].append((float(sample.value), data_source))
+
+    downsampled: list[tuple[Any, Any]] = []
+    for bucket_ts in sorted(buckets):
+        values, sources = zip(*buckets[bucket_ts])
+        avg_value = sum(values) / len(values)
+        # Use the first data_source as representative
+        representative_source = sources[0]
+        # Build a lightweight proxy object so downstream code keeps working
+        class _Proxy:
+            pass
+        proxy = _Proxy()
+        proxy.recorded_at = bucket_ts
+        proxy.zone_offset = None
+        proxy.value = avg_value
+        proxy.series_type_definition_id = samples[0][0].series_type_definition_id
+        proxy.is_daily_total = samples[0][0].is_daily_total
+        proxy.id = samples[0][0].id  # Cursor encoding needs an id
+        downsampled.append((proxy, representative_source))
+
+    return downsampled
+
+
 class TimeSeriesService(
     AppService[
         DataPointSeriesRepository,
@@ -144,6 +198,11 @@ class TimeSeriesService(
         params: TimeSeriesQueryParams,
     ) -> PaginatedResponse[TimeSeriesSample]:
         samples, total_count = self.crud.get_samples(db_session, params, types, user_id)
+
+        # Downsample to requested resolution before pagination
+        if params.resolution and params.resolution != "raw":
+            samples = _downsample_samples(samples, params.resolution)
+            total_count = len(samples)
 
         limit = params.limit or 50
         has_more = len(samples) > limit

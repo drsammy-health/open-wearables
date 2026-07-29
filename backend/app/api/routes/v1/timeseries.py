@@ -32,5 +32,6 @@ def get_timeseries(
         end_datetime=parse_query_datetime(end_time),
         limit=limit,
         cursor=cursor,
+        resolution=resolution,
     )
     return timeseries_service.get_timeseries(db, user_id, types, params)
